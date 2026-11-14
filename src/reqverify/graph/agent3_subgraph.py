@@ -46,7 +46,13 @@ def route(state: CondState) -> Literal["generate", "approved", "not_converged"]:
     return "generate"
 
 
-def build_agent3(generator: TestGenerator, prober: Any, critic: TestCritic):
+def build_agent3(
+    generator: TestGenerator,
+    prober: Any,
+    critic: TestCritic,
+    *,
+    checkpointer: Any = None,
+):
     """Compile the Agent 3 subgraph around injected generator, prober and critic."""
 
     def generate(state: CondState) -> dict:
@@ -109,7 +115,7 @@ def build_agent3(generator: TestGenerator, prober: Any, critic: TestCritic):
     )
     g.add_edge("approved", END)
     g.add_edge("not_converged", END)
-    return g.compile()
+    return g.compile(checkpointer=checkpointer)
 
 
 def _runtime_error(exc_type: str, message: str) -> ProbeResult:

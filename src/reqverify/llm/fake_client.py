@@ -18,6 +18,15 @@ class FakeLLMClient:
         self._schema_sequences: Dict[Type[BaseModel], List[Any]] = {}
         self._sequence_cursor: Dict[Type[BaseModel], int] = {}
         self.cumulative_cost_usd: float = 0.0
+        self.cumulative_input_tokens: int = 0
+        self.cumulative_output_tokens: int = 0
+        self.response_ids: List[str] = []
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.cumulative_input_tokens + self.cumulative_output_tokens
 
     def register_sequence(self, schema: Type[T], responses: List[Any]):
         """Register ordered responses for a schema; each parse() consumes one, the last repeats once exhausted."""
@@ -83,4 +92,9 @@ class FakeLLMClient:
             latency_s=0.01,
             cache_hit=False
         )
+        self.cumulative_input_tokens += meta.input_tokens
+        self.cumulative_output_tokens += meta.output_tokens
+        self.cumulative_cost_usd += (meta.input_tokens / 1_000_000.0) * 2.0 + (meta.output_tokens / 1_000_000.0) * 10.0
+        self.response_ids.append(meta.response_id)
+        self.cache_misses += 1
         return output, meta

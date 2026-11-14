@@ -27,7 +27,12 @@ class TruncatedError(RuntimeError):
     pass
 
 class BudgetExceededError(RuntimeError):
-    """Raised when cumulative token expenditure breaches the safety limit."""
+    """Raised when cumulative cost or token expenditure breaches the safety limit."""
+    pass
+
+
+class TokenBudgetExceededError(BudgetExceededError):
+    """Raised when cumulative token usage meets or exceeds the configured token budget."""
     pass
 
 @dataclass
@@ -52,6 +57,7 @@ class LLMClient:
         max_tokens: int = 16_000,
         effort: str = "medium",
         max_budget_usd: float = 10.0,
+        max_token_budget: Optional[int] = None,
         api_key: Optional[str] = None
     ):
         self.model = model
@@ -60,8 +66,14 @@ class LLMClient:
         self.max_tokens = max_tokens
         self.effort = effort
         self.max_budget_usd = max_budget_usd
+        self.max_token_budget = max_token_budget
         self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY")
         self.cumulative_cost_usd: float = 0.0
+        self.cumulative_input_tokens: int = 0
+        self.cumulative_output_tokens: int = 0
+        self.response_ids: list[str] = []
+        self.cache_hits: int = 0
+        self.cache_misses: int = 0
 
         # Lazy initialize Anthropic client only when making network calls
         self._client: Optional[anthropic.Anthropic] = None
@@ -142,9 +154,25 @@ class LLMClient:
                 )
             )
 
+    @property
+    def total_tokens(self) -> int:
+        """Total cumulative input and output tokens recorded on live calls."""
+        return self.cumulative_input_tokens + self.cumulative_output_tokens
+
+    def close(self) -> None:
+        """Close the underlying SQLite cache connection."""
+        db = getattr(self, "db", None)
+        if db is not None:
+            db.close()
+
     def parse(self, system: str, user: str, schema: Type[T], **kwargs) -> tuple[T, CallMeta]:
         """Parse prompt into Pydantic schema with caching, budget checking, and retries."""
         self._validate_parameters(**kwargs)
+
+        if self.max_token_budget is not None and self.total_tokens >= self.max_token_budget:
+            raise TokenBudgetExceededError(
+                f"Token budget limit of {self.max_token_budget} exceeded. Current usage: {self.total_tokens}"
+            )
 
         if self.cumulative_cost_usd >= self.max_budget_usd:
             raise BudgetExceededError(
@@ -163,6 +191,8 @@ class LLMClient:
                 meta_dict = json.loads(row[1])
                 meta_dict["cache_hit"] = True
                 call_meta = CallMeta(**meta_dict)
+                self.cache_hits += 1
+                self.response_ids.append(call_meta.response_id)
                 return schema.model_validate_json(resp_json), call_meta
 
         # 2. Live dispatch with retry
@@ -193,6 +223,10 @@ class LLMClient:
         in_tok = response.usage.input_tokens
         out_tok = response.usage.output_tokens
         self.cumulative_cost_usd += self._calculate_cost(in_tok, out_tok)
+        self.cumulative_input_tokens += in_tok
+        self.cumulative_output_tokens += out_tok
+        self.cache_misses += 1
+        self.response_ids.append(response.id)
 
         meta = CallMeta(
             response_id=response.id,
